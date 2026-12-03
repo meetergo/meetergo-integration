@@ -133,10 +133,18 @@ export class ErrorHandler {
       this.liveRegion.setAttribute("role", "status");
       this.liveRegion.setAttribute("aria-live", "polite");
       this.liveRegion.setAttribute("aria-atomic", "true");
+      // Pinned to the top-left corner: left at its static position, the
+      // region sits after the host page's last element and makes a
+      // full-height page 1px taller, which shows a second scrollbar.
       Object.assign(this.liveRegion.style, {
         position: "absolute",
+        top: "0",
+        left: "0",
         width: "1px",
         height: "1px",
+        margin: "-1px",
+        padding: "0",
+        border: "0",
         overflow: "hidden",
         clip: "rect(0,0,0,0)",
         whiteSpace: "nowrap",
