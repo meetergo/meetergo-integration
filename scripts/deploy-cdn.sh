@@ -14,7 +14,7 @@
 # could not run as written.
 #
 # Release order (each step must succeed before the next):
-#   1. the design-2026 chunk (dist/v4/design-2026.<hash>.js) to every entry
+#   1. the content-hashed design and video chunks to every entry
 #      point's directory, verified. It is content-hashed, so the one-year
 #      immutable cache on /v*/ is safe, and it must be live BEFORE the
 #      integration.js that references it.
@@ -38,7 +38,10 @@ done
 
 ZONE="meetergo-cdn-prod"
 BUNDLE="dist/v4/browser-ultra.js"
-ENTRYPOINTS=("v4/integration.js" "v5/integration.js")
+ENTRYPOINTS=("v4/integration.js" "v5/integration.js" "v4/inline.js" "v5/inline.js")
+bundle_for() {
+  if [[ "$1" == */inline.js ]]; then echo dist/v4/inline.js; else echo "$BUNDLE"; fi
+}
 CDN="https://cdn.meetergo.com"
 
 : "${BUNNYNET_API_KEY:?BUNNYNET_API_KEY is required (Bunny account API key)}"
@@ -88,6 +91,8 @@ if [ "$mode" = "rollback" ]; then
   stamp="$stamp_arg"
   for path in "${ENTRYPOINTS[@]}"; do
     snap="${path%.js}-${stamp}.js"
+    # Earlier releases predate the optional lightweight URL. Keep it functional.
+    if [[ "$path" == */inline.js ]] && ! exists "$snap"; then continue; fi
     echo "→ restoring ${path} from ${snap}"
     curl -fsS "${CDN}/${snap}" -o "$tmp/snap.js"
     put "$tmp/snap.js" "$path"
@@ -100,27 +105,33 @@ fi
 
 [ -f "$BUNDLE" ] || { echo "missing $BUNDLE — run 'npm run build-v4' first" >&2; exit 1; }
 
-# ── 1. Design chunk first ────────────────────────────────────────────────────
+# Upload immutable dependencies before any script can reference them.
+test -f dist/v4/inline.js
 shopt -s nullglob
-chunks=(dist/v4/design-2026.*.js)
-shopt -u nullglob
-[ "${#chunks[@]}" -eq 1 ] || { echo "expected exactly one dist/v4/design-2026.<hash>.js, found ${#chunks[@]} — run 'npm run build-v4'" >&2; exit 1; }
-chunk="${chunks[0]}"
-chunk_name=$(basename "$chunk")
-grep -qF "$chunk_name" "$BUNDLE" || { echo "$BUNDLE does not reference $chunk_name — stale build, run 'npm run build-v4'" >&2; exit 1; }
-
-for path in "${ENTRYPOINTS[@]}"; do
-  remote="$(dirname "$path")/${chunk_name}"
-  echo "→ uploading ${remote}"
-  put "$chunk" "$remote"
-  verify "$chunk" "$remote"
+for family in design-2026 video; do
+  chunks=(dist/v4/"$family".*.js)
+  [ "${#chunks[@]}" -eq 1 ] || { echo "expected one $family chunk" >&2; exit 1; }
+  chunk="${chunks[0]}"
+  chunk_name=$(basename "$chunk")
+  grep -qF "$chunk_name" "$BUNDLE" || { echo "stale build: $chunk_name" >&2; exit 1; }
+  for path in "${ENTRYPOINTS[@]}"; do
+    [[ "$path" == */integration.js ]] || continue
+    remote="$(dirname "$path")/${chunk_name}"
+    put "$chunk" "$remote"
+    verify "$chunk" "$remote"
+  done
 done
+shopt -u nullglob
 
 # ── 2. Rollback snapshots ────────────────────────────────────────────────────
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 if [ "$snapshot" -eq 1 ]; then
   for path in "${ENTRYPOINTS[@]}"; do
     snap="${path%.js}-${stamp}.js"
+    if [[ "$path" == */inline.js ]] && ! exists "$path"; then
+      echo "First release of ${path}, no earlier build"
+      continue
+    fi
     echo "→ snapshot ${path} → ${snap}"
     if ! { curl -fsS -H "AccessKey: ${storage_key}" "https://storage.bunnycdn.com/${ZONE}/${path}" -o "$tmp/live.js" \
            && put "$tmp/live.js" "$snap" && verify "$tmp/live.js" "$snap"; }; then
@@ -142,15 +153,15 @@ fi
 # ── 3. Entry points ──────────────────────────────────────────────────────────
 for path in "${ENTRYPOINTS[@]}"; do
   echo "→ uploading ${path}"
-  put "$BUNDLE" "$path"
+  put "$(bundle_for "$path")" "$path"
   echo "→ purging ${path}"
   purge "$path"
 done
 
 echo "verifying..."
 for path in "${ENTRYPOINTS[@]}"; do
-  verify "$BUNDLE" "$path"
+  verify "$(bundle_for "$path")" "$path"
 done
-echo "done — all entry points serving the current build (design chunk ${chunk_name})"
+echo "done — all entry points serving the current build"
 echo
 if [ "$snapshot" -eq 1 ]; then echo "Roll back with:  scripts/deploy-cdn.sh --rollback ${stamp}"; fi

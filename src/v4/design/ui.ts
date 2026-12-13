@@ -3,8 +3,7 @@
  * host header, focus helpers.
  *
  * Every 2026 widget renders inside its own shadow root so customer CSS cannot
- * reach it and it cannot reach the customer page. Always light: explicit
- * colours and `color-scheme: light`, whatever the visitor's OS theme.
+ * reach it and it cannot reach the customer page. Widget chrome follows the OS theme independently of the booking page.
  */
 
 import { brandTokens, BrandTokens } from "./color.js";
@@ -72,15 +71,48 @@ export interface ShadowWidget {
 }
 
 /** Fixed, full-viewport, click-through shadow host. Children opt into pointer events. */
-export function createShadowHost(id: string, css: string, zIndex: number, brand: BrandTokens): ShadowWidget {
+const DARK = `
+@media (prefers-color-scheme: dark) {
+  :host{color-scheme:dark;color:#f5f5f6}
+  .launch,.sheet,.modal,.modal .bd,.vw .info{background:#1b1e25;color:#fafafa;border-color:#393d47}
+  .launch .hd,.sheet .hd,.modal .hd,.launch .ft{border-color:#393d47}
+  .meta,.day span,.powered{color:#bdc4d2}
+  .day,.chip,.x{background:#2c303a;color:#fafafa;border-color:#484e5e}
+  .day[aria-pressed=true]{color:#101623;background:var(--brand-soft)}
+  .launch .all,.chip:hover{color:#b6cdfb}
+}
+`;
+const ADAPTIVE = `
+@media (max-width:560px){
+  .modal,.sheet{padding-bottom:env(safe-area-inset-bottom)}
+  .dock{bottom:calc(12px + env(safe-area-inset-bottom))!important}
+  .launch{max-height:calc(100dvh - 24px - env(safe-area-inset-bottom));overflow-y:auto}
+}
+.pill{border-radius:var(--site-radius,999px)}
+.cta{border-radius:var(--site-radius,11px)}
+`;
+
+export function createShadowHost(id: string, css: string, zIndex: number, brand: BrandTokens, matchWebsite = false): ShadowWidget {
   const host = document.createElement("div");
   host.id = id;
   host.setAttribute("data-meetergo-design", "2026");
   // Inline so the host page cannot override position/stacking
   host.style.cssText = `position:fixed;top:0;left:0;width:0;height:0;overflow:visible;z-index:${zIndex};pointer-events:none;`;
+  if (matchWebsite) {
+    const button = document.querySelector("[data-meetergo-style]") ??
+      document.querySelector("button[type=submit], a.btn") ?? document.querySelector("button:not([class^=mg-])");
+    const style = button && getComputedStyle(button);
+    host.style.fontFamily = getComputedStyle(document.body).fontFamily;
+    if (style) {
+      host.style.setProperty("--site-radius", style.borderTopLeftRadius);
+      if (style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent") {
+        brand = brandTokens(style.backgroundColor, style.color);
+      }
+    }
+  }
   const root = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
-  style.textContent = `${BASE_CSS}${css}:host{--brand:${brand.brand};--brand-fg:${brand.fg};--brand-soft:${brand.soft};--brand-text:${brand.text};z-index:${zIndex}}`;
+  style.textContent = `${BASE_CSS}${css}${ADAPTIVE}${matchWebsite ? DARK : ""}:host{--brand:${brand.brand};--brand-fg:${brand.fg};--brand-soft:${brand.soft};--brand-text:${brand.text};z-index:${zIndex}}`;
   root.appendChild(style);
   return { host, root };
 }

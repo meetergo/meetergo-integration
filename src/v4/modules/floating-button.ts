@@ -1,3 +1,4 @@
+import { connectOnIntent } from "../core/intent.js";
 /**
  * Meetergo v4 — Floating Button Module
  *
@@ -7,7 +8,7 @@
 
 import { errorHandler } from "../utils/error-handler.js";
 import { setIcon } from "../utils/icons.js";
-import type { FloatingButtonConfig, Position, ButtonAnimation } from "../types/index.js";
+import type { FloatingButtonConfig, Position } from "../types/index.js";
 
 export class FloatingButton {
   private element: HTMLElement | null = null;
@@ -26,6 +27,7 @@ export class FloatingButton {
       const btn = document.createElement("button");
       btn.id = config.domId ?? `mg-${this.ns}-float-btn`;
       btn.className = "mg-float-button";
+      connectOnIntent(btn, config.link);
       btn.setAttribute("type", "button");
       btn.setAttribute("aria-label", config.text ?? "Schedule a meeting");
 

@@ -7,7 +7,10 @@
  *   - allow="payment" + accessible name
  */
 
-import type { MeetergoPrefill } from "../types/index.js";
+// Strip the standalone eager loading path from the CDN build.
+declare const __MG_CDN__: boolean;
+
+import type { MeetergoPrefill, NamespaceConfig } from "../types/index.js";
 import { buildIframeURL, collectIframeParams } from "./url-params.js";
 import { ColorSchemeManager } from "../core/color-scheme.js";
 import type { ColorSchemeSyncHandle } from "../core/color-scheme.js";
@@ -50,7 +53,7 @@ export interface IframeFactoryResult {
 export type IframeDecoration = Pick<IframeFactoryOptions, "uiDebug" | "iframeAttrs">;
 
 /** Namespace options read live by modules that build their own iframes */
-export type NamespaceIframeOptions = IframeDecoration & Pick<IframeFactoryOptions, "prefill" | "forwardQueryParams">;
+export type NamespaceIframeOptions = IframeDecoration & Pick<NamespaceConfig, "prefill" | "forwardQueryParams" | "ns" | "colorScheme" | "origin" | "loading">;
 
 /** The src every SDK iframe for this link gets: prefill, call-site params and forwarded page params */
 export function bookingSrc(link: string, options: NamespaceIframeOptions, extraParams?: Record<string, string>): string {
@@ -115,7 +118,7 @@ export function createIframe(options: IframeFactoryOptions): IframeFactoryResult
   decorateIframe(iframe, { uiDebug, iframeAttrs });
 
   let colorSchemeHandle: ColorSchemeSyncHandle | null = null;
-  if (!skipColorSchemeSync) {
+  if (typeof __MG_CDN__ === "undefined" && !skipColorSchemeSync) {
     colorSchemeHandle = ColorSchemeManager.forIframe(iframe, origin);
   }
 

@@ -5,7 +5,7 @@
  * returns host, meeting type and the next free slots for a booking link.
  *
  * Never blocks: fetched lazily (when the page is idle, or on first hover /
- * focus / visibility of a widget), cached per link for the page lifetime,
+ * focus / visibility of a widget), cached per link for one minute,
  * and any failure resolves to null so widgets render without the data.
  */
 
@@ -20,7 +20,7 @@ export interface LinkCard {
 }
 
 const TIMEOUT_MS = 6000;
-const cache = new Map<string, Promise<LinkCard | null>>();
+const cache = new Map<string, { expires: number; promise: Promise<LinkCard | null> }>();
 
 /** Absolute https URL for a booking link (links may be given without scheme). */
 export function absoluteLink(link: string): URL | null {
@@ -72,12 +72,13 @@ export function linkCardURL(link: string, tz: string, lang: Lang): string | null
   return api.toString();
 }
 
-/** Fetch (once per link, tz and lang for the page lifetime). Resolves null on any failure. */
+/** Fetch (deduplicated per link, tz and lang). Resolves null on any failure. */
 export function fetchLinkCard(link: string, tz: string, lang: Lang): Promise<LinkCard | null> {
   const endpoint = linkCardURL(link, tz, lang);
   if (!endpoint || typeof fetch !== "function") return Promise.resolve(null);
   const cached = cache.get(endpoint);
-  if (cached) return cached;
+  if (cached && cached.expires > Date.now()) return cached.promise;
+  for (const [key, value] of cache) if (value.expires <= Date.now()) cache.delete(key);
 
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = setTimeout(() => controller?.abort(), TIMEOUT_MS);
@@ -89,7 +90,7 @@ export function fetchLinkCard(link: string, tz: string, lang: Lang): Promise<Lin
       clearTimeout(timer);
       return card;
     });
-  cache.set(endpoint, p);
+  cache.set(endpoint, { promise: p, expires: Date.now() + 60000 });
   return p;
 }
 

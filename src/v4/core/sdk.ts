@@ -9,6 +9,8 @@
  *   - Handles v3 backwards-compatibility (window.meetergoSettings)
  */
 
+import { isValidMeetergoOrigin } from "../../utils/iframe-height.js";
+import { frameNamespace } from "./frame.js";
 import { MeetergoNamespace } from "./namespace.js";
 import { DataAttrScanner } from "../modules/data-attr-scanner.js";
 import { errorHandler } from "../utils/error-handler.js";
@@ -42,13 +44,16 @@ export class MeetergoSDK {
   private namespaces: Map<string, MeetergoNamespace> = new Map();
   scanner: DataAttrScanner;
 
-  constructor() {
+  constructor(private readonly loading: NamespaceConfig["loading"] = "eager") {
     this.scanner = new DataAttrScanner({
       openModal: (link, ns, prefill, design) => {
         this.getOrCreate(ns).openModal(link, prefill, normalizeDesign(design));
       },
-      openSidebar: (ns) => {
-        this.getOrCreate(ns).toggleSidebar();
+      removeInline: (el) => {
+        for (const ns of this.namespaces.values()) ns.removeInline(el);
+      },
+      openSidebar: (ns, link, trigger) => {
+        this.getOrCreate(ns).triggerSidebar(link, trigger);
       },
       embedInline: (link, container, ns, prefill) => {
         const align = container.getAttribute("data-align") as "left" | "center" | "right" | null;
@@ -73,7 +78,11 @@ export class MeetergoSDK {
    * calls (e.g. floatingButton) have already created their namespace before the
    * scanner runs — preventing a destroy/recreate cycle.
    */
+  private failures = 0;
+  private started = false;
+
   startScanner(): void {
+    this.started = true;
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", () => this.scanner.start());
     } else {
@@ -87,34 +96,42 @@ export class MeetergoSDK {
    * from inside iframes (e.g. routing forms that open a modal for a meeting type).
    */
   private startGlobalListeners(): void {
-    window.addEventListener("message", (e: MessageEvent) => {
-      const data = e.data as Record<string, unknown>;
-      if (!data || typeof data !== "object") return;
-
-      // Routing form / formFirst: open a modal with the given link + params
-      if (data.event === "open-modal") {
-        const payload = data.data as { link?: string; params?: Record<string, string> } | undefined;
-        const link = payload?.link ?? "";
-        if (!link) return;
-        this.getOrCreate(DEFAULT_NS).openModal(link, payload?.params);
-        return;
-      }
-
-      // Booking lifecycle inside an embedded iframe. The booking pages post
-      // { event, data } to their parent; bridge it onto the typed bus so
-      // subscribers fire. The message carries no namespace, so broadcast to
-      // every live namespace (mirrors the single global handler v3 used for
-      // meetergoSettings.onSuccess).
-      const lifecycleEvent = BOOKING_PAGE_EVENTS.get(data.event as string);
-      if (lifecycleEvent) {
-        const payload = data.data ?? {};
-        for (const ns of this.namespaces.values()) {
-          ns.emitBookingPageEvent(lifecycleEvent, payload);
-        }
-        return;
-      }
-    });
+    window.addEventListener("message", this.onMessage);
   }
+
+  private onMessage = (e: MessageEvent) => {
+    const data = e.data as Record<string, unknown>;
+    if (!data || typeof data !== "object") return;
+
+    const lifecycleEvent = BOOKING_PAGE_EVENTS.get(data.event as string);
+    if (!lifecycleEvent && data.event !== "open-modal") return;
+    const owner = frameNamespace(e);
+    // Standalone SDK callbacks and older hand-written meetergo iframes remain supported.
+    if (this.loading === "intent" && !owner && !isValidMeetergoOrigin(e.origin) && !window.__mgInline?.(e)) return;
+
+    // Routing form / formFirst: open a modal with the given link + params
+    if (data.event === "open-modal") {
+      const payload = data.data as { link?: string; params?: Record<string, string> } | undefined;
+      const link = payload?.link ?? "";
+      if (!link) return;
+      this.getOrCreate(owner ?? DEFAULT_NS).openModal(link, payload?.params);
+      return;
+    }
+
+    // Booking lifecycle inside an embedded iframe. The booking pages post
+    // { event, data } to their parent; bridge it onto the typed bus so
+    // subscribers fire. The message carries no namespace, so broadcast to
+    // every live namespace (mirrors the single global handler v3 used for
+    // meetergoSettings.onSuccess).
+    if (lifecycleEvent) {
+      const payload = data.data ?? {};
+      for (const ns of this.namespaces.values()) {
+        // Preserve legacy namespace broadcasts. Only the owning frame reports analytics.
+        ns.emitBookingPageEvent(lifecycleEvent, payload, ns.id === owner);
+      }
+      return;
+    }
+  };
 
   /**
    * The main callable function — mirrors Cal("method", args).
@@ -139,6 +156,12 @@ export class MeetergoSDK {
   buildSDKCallable(): SDKCallable {
     const fn = this.callable as SDKCallable;
     fn.version = SDK_VERSION;
+    fn.diagnostics = () => {
+      const scripts = document.querySelectorAll('script[src*="/integration.js"],script[src*="/inline.js"]').length;
+      return { scripts, duplicates: scripts > 1, namespaces: this.namespaces.size,
+        failures: this.failures,
+        unbound: document.querySelectorAll(".meetergo-iframe:not([data-mg-bound]),[data-meetergo-link]:not([data-mg-bound])").length };
+    };
     fn.ns = this.buildNsProxy();
 
     // Direct method shorthands so meetergo.init(...) works in addition to meetergo("init", ...)
@@ -175,6 +198,7 @@ export class MeetergoSDK {
   }
 
   destroy(): void {
+    window.removeEventListener("message", this.onMessage);
     this.scanner.stop();
     for (const ns of this.namespaces.values()) ns.destroy();
     this.namespaces.clear();
@@ -189,6 +213,7 @@ export class MeetergoSDK {
         const config = (args[0] ?? {}) as NamespaceConfig;
         const nsId = config.ns ?? DEFAULT_NS;
         this.initNamespace({ ...config, ns: nsId });
+        if (this.started && !this.scanner.active) this.startScanner();
         break;
       }
 
@@ -282,12 +307,12 @@ export class MeetergoSDK {
 
   private initNamespace(config: NamespaceConfig): MeetergoNamespace {
     const id = config.ns ?? DEFAULT_NS;
-    // Destroy existing namespace with the same id before reinitializing
-    if (this.namespaces.has(id)) {
-      this.namespaces.get(id)!.destroy();
-    }
-    const ns = new MeetergoNamespace(id, config);
+    const previous = this.namespaces.get(id);
+    previous?.destroy();
+    const ns = new MeetergoNamespace(id, { ...config, loading: this.loading });
+    ns.on("linkFailed", () => { this.failures++; });
     this.namespaces.set(id, ns);
+    if (previous && this.scanner.active) this.scanner.scan();
     return ns;
   }
 

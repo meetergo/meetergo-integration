@@ -101,7 +101,7 @@ export class Video2026Manager {
       const tz = visitorTimeZone();
       const reduced = prefersReducedMotion();
       const videoId = `mg-video-${this.ns}-${Math.random().toString(36).slice(2, 8)}`;
-      const { host, root } = createShadowHost(videoId, CSS, 999990, brandTokens(config.buttonColor, config.bookingCtaColor));
+      const { host, root } = createShadowHost(videoId, CSS, 999990, brandTokens(config.buttonColor, config.bookingCtaColor), config.matchWebsite);
       const ls = new Listeners();
       this.host = host;
       this.listeners = ls;

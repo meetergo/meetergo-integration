@@ -30,7 +30,7 @@ const DEFAULT_CONFIG: Required<HeightUpdateConfig> = {
  */
 export function isValidMeetergoOrigin(origin: string): boolean {
   // Allow localhost for development/testing
-  if (origin.includes('localhost') || origin.includes('127.0.0.1')) {
+  if (/^https?:\/\/(?:[\w.-]+\.)?(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
     return true;
   }
   // Accept all *.meetergo.com subdomains (cal, my, www, etc.)

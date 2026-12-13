@@ -7,18 +7,19 @@
  *   - Two-phase iframe sizing:
  *       Phase 1 — first height message → set instantly (no transition)
  *       Phase 2 — subsequent messages → smooth cubic-bezier transition
- *   - Throttled window resize handler (AbortController cleanup)
  *   - bookerViewed event via IntersectionObserver
  *   - data-meetergo-link attribute support (zero-JS inline embed)
  *   - Color scheme flash prevention via IframeFactory
  */
 
-import { isTrustedFrameOrigin } from "../../utils/iframe-height.js";
+import { isTrustedFrameOrigin, parseHeightFromMessage } from "../../utils/iframe-height.js";
 import { createIframe } from "../utils/iframe-factory.js";
-import { createThrottledResizeHandler } from "../utils/throttle.js";
-import { errorHandler } from "../utils/error-handler.js";
+import { watchFrame } from "../core/frame.js";
+
 import type { EventBus } from "../core/event-bus.js";
 import type { InlineEmbedConfig, MeetergoPrefill, NamespaceConfig } from "../types/index.js";
+
+declare const __MG_CDN__: boolean;
 
 const MIN_HEIGHT_CHANGE_PX = 10;
 
@@ -35,18 +36,11 @@ function getScrollableAncestor(el: HTMLElement): HTMLElement | null {
   }
   return null;
 }
-const MEETERGO_ORIGINS = [
-  "https://cal.meetergo.com",
-  "https://meetergo.com",
-  "http://localhost",
-  "http://localhost:3000",
-];
-
 interface ManagedInline {
   container: HTMLElement;
   iframe: HTMLIFrameElement;
   abortController: AbortController;
-  resizeCleanup: () => void;
+  cleanup: () => void;
   intersectionObserver: IntersectionObserver | null;
   colorSchemeHandle: { stop(): void } | null;
 }
@@ -83,7 +77,7 @@ export class InlineEmbedManager {
   embed(config: InlineEmbedConfig): void {
     const container = this.resolveContainer(config.elementOrSelector);
     if (!container) {
-      errorHandler.handleError({ message: "Inline embed: container not found", level: "warning", ns: this.ns });
+      this.bus.emit("linkFailed", { code: 0, msg: "Inline embed: container not found", url: config.link });
       return;
     }
 
@@ -111,6 +105,10 @@ export class InlineEmbedManager {
     const extraParams: Record<string, string> = {};
     const prefill: MeetergoPrefill = { ...this.config.prefill, ...config.prefill };
 
+    const intent = typeof __MG_CDN__ !== "undefined" || this.config.loading === "intent";
+    const hint = container.getAttribute("data-meetergo-height");
+    const initialHeight = this.config.iframeHeight ? `${this.config.iframeHeight}px` :
+      intent && hint && typeof CSS !== "undefined" && CSS.supports("height", hint) ? hint : "700px";
     const { iframe, colorSchemeHandle } = createIframe({
       link: config.link,
       ns: this.ns,
@@ -119,22 +117,34 @@ export class InlineEmbedManager {
       prefill,
       forwardQueryParams: this.config.forwardQueryParams,
       origin: this.config.origin ?? "*",
-      height: `${this.config.iframeHeight ?? 700}px`,
+      height: initialHeight,
+      skipColorSchemeSync: intent,
       uiDebug: this.config.uiDebug,
       iframeAttrs: this.config.iframeAttrs,
     });
 
     // Show spinner while loading
     const spinner = this.createSpinner();
+    if (intent) {
+      iframe.style.minHeight = "0";
+      if (container.hasAttribute("data-meetergo-lite")) {
+        container.style.position = "relative";
+        container.style.maxWidth = "100%";
+      }
+      container.style.removeProperty("--mg-reserved-height");
+      spinner.style.cssText = "position:absolute;inset:0;transform:none;width:100%;height:100%;border:0;border-radius:12px;animation:none;pointer-events:none;background:linear-gradient(#8882 0 0) 7% 9%/40% 5%,repeating-linear-gradient(#8881 0 32px,transparent 32px 48px) 50% 70%/86% 68%;background-repeat:no-repeat";
+    }
+    container.querySelector("[data-meetergo-fallback]")?.remove();
     container.appendChild(spinner);
     container.appendChild(iframe);
 
-    iframe.addEventListener("load", () => {
+    const stop = intent ? watchFrame(iframe, this.config, this.bus, () => spinner.remove()) : undefined;
+    if (!intent) iframe.addEventListener("load", () => {
       spinner.remove();
       this.bus.emit("linkReady", {});
     }, { once: true });
 
-    iframe.addEventListener("error", () => {
+    if (!intent) iframe.addEventListener("error", () => {
       spinner.remove();
       this.bus.emit("linkFailed", { code: 0, msg: "Iframe load error", url: iframe.src });
     }, { once: true });
@@ -148,18 +158,10 @@ export class InlineEmbedManager {
     const messageHandler = (e: MessageEvent) => {
       if (e.source !== iframe.contentWindow) return;
       // Its own frame may sit on a customer's booking domain.
-      if (!this.isAllowedOrigin(e.origin) && !isTrustedFrameOrigin(e.origin, iframe)) return;
+      if (!isTrustedFrameOrigin(e.origin, iframe)) return;
 
       const data = e.data as Record<string, unknown>;
-      let newHeight: number | null = null;
-
-      if (data?.event === "meetergo:page_height" && typeof (data.payload as Record<string, unknown>)?.height === "number") {
-        newHeight = (data.payload as { height: number }).height;
-      } else if (data?.type === "meetergo:height-update" && typeof data.height === "number") {
-        newHeight = data.height as number;
-      } else if (data?.type === "meetergo:scroll-height" && typeof data.scrollHeight === "number") {
-        newHeight = data.scrollHeight as number;
-      }
+      const newHeight = parseHeightFromMessage(data);
 
       // scrollByDistance — booking page asks parent to scroll by N pixels
       if (
@@ -169,23 +171,23 @@ export class InlineEmbedManager {
         const distance = (data.data as { distance: number }).distance;
         const scrollable = getScrollableAncestor(container);
         if (scrollable) {
-          scrollable.scrollTo({ top: scrollable.scrollTop + distance, behavior: "smooth" });
+          scrollable.scrollTo({ top: scrollable.scrollTop + distance, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
         } else {
-          window.scrollBy({ top: distance, behavior: "smooth" });
+          window.scrollBy({ top: distance, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
         }
         return;
       }
 
       // linkFailed postMessage from booking page
       if (data?.event === "meetergo:link_failed" || data?.type === "meetergo:linkFailed") {
-        this.bus.emit("linkFailed", { code: 0, msg: "Booking page reported failure", url: iframe.src });
+        if (!intent) this.bus.emit("linkFailed", { code: 0, msg: "Booking page reported failure", url: iframe.src });
         return;
       }
 
       if (newHeight === null || Math.abs(newHeight - lastHeight) < MIN_HEIGHT_CHANGE_PX) return;
       lastHeight = newHeight;
 
-      if (phase === 1) {
+      if (phase === 1 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
         // Instant set — no transition
         iframe.style.transition = "none";
         iframe.style.height = `${newHeight}px`;
@@ -198,14 +200,6 @@ export class InlineEmbedManager {
     };
 
     window.addEventListener("message", messageHandler, { signal: abort.signal });
-
-    // Throttled resize — recalculate on window resize
-    const { cleanup: resizeCleanup } = createThrottledResizeHandler(() => {
-      if (lastHeight > 0) {
-        iframe.style.transition = "none";
-        iframe.style.height = `${lastHeight}px`;
-      }
-    }, 150);
 
     // IntersectionObserver → bookerViewed event
     let intersectionObserver: IntersectionObserver | null = null;
@@ -228,7 +222,7 @@ export class InlineEmbedManager {
       container,
       iframe,
       abortController: abort,
-      resizeCleanup,
+      cleanup: () => { stop?.(); spinner.remove(); window.removeEventListener("message", messageHandler); },
       intersectionObserver,
       colorSchemeHandle,
     });
@@ -241,11 +235,11 @@ export class InlineEmbedManager {
     if (!entry) return;
 
     entry.abortController.abort();
-    entry.resizeCleanup();
+    entry.cleanup();
     entry.intersectionObserver?.disconnect();
     entry.colorSchemeHandle?.stop();
     container.removeAttribute("data-mg-bound");
-    container.innerHTML = "";
+    entry.iframe.remove();
     this.managed.delete(container);
   }
 
@@ -262,10 +256,6 @@ export class InlineEmbedManager {
       return document.querySelector<HTMLElement>(el);
     }
     return el;
-  }
-
-  private isAllowedOrigin(origin: string): boolean {
-    return MEETERGO_ORIGINS.some((o) => origin.startsWith(o));
   }
 
   private createSpinner(): HTMLElement {

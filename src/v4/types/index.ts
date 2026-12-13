@@ -29,6 +29,8 @@ export type AvatarSetting = "host" | false | string;
 
 /** Options read only by the 2026 design (ignored by "classic"). */
 export interface Design2026Options {
+  /** Match an existing website CTA when one is available. */
+  matchWebsite?: boolean;
   /** Design for this widget; wins over the namespace `design`. */
   design?: WidgetDesign;
   /** Show the next free time and times from the booking page (default true). */
@@ -196,7 +198,12 @@ export interface BookerReloadedEvent extends MeetergoEventEnvelope<{ link: strin
 }
 
 /** Union of all strongly-typed events */
+export interface BookingStartedEvent extends MeetergoEventEnvelope<Record<string, never>> {
+  event: "bookingStarted";
+}
+
 export type MeetergoEvent =
+  | BookingStartedEvent
   | LinkReadyEvent
   | LinkFailedEvent
   | BookingSuccessfulEvent
@@ -288,6 +295,8 @@ export interface PrerenderConfig {
 // ─── Namespace Config ─────────────────────────────────────────────────────────
 
 export interface NamespaceConfig {
+  /** CDN defaults to on-demand booking documents. Eager preserves the standalone SDK contract. */
+  loading?: "intent" | "eager";
   /**
    * Namespace identifier. Multiple namespaces can coexist on one page.
    * Defaults to "default".
@@ -411,6 +420,7 @@ export interface SDKCallable {
   (...args: unknown[]): void;
   /** Access named namespaces */
   ns: Record<string, NamespaceHandle>;
+  diagnostics(): { scripts: number; duplicates: boolean; unbound: number; namespaces: number; failures: number };
   /** Version string */
   version: string;
   /** Internal queue (populated by loader snippet before SDK loads) */
@@ -453,6 +463,7 @@ declare global {
   }
 
   interface Window {
+    __mgInline?: (e: MessageEvent) => string | undefined;
     /** v4 SDK callable */
     meetergo: SDKCallable;
     /** v3 backwards-compat settings object */

@@ -47,7 +47,7 @@ export class DOMCache {
    * Useful when a namespace is destroyed.
    */
   clearNamespace(ns: string): void {
-    const prefix = `meetergo-${ns}-`;
+    const prefix = `mg-${ns}-`;
     for (const key of this.idCache.keys()) {
       if (key.startsWith(prefix)) this.idCache.delete(key);
     }

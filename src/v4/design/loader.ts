@@ -13,11 +13,34 @@
 
 import { ModalManager } from "../modules/modal-manager.js";
 import { errorHandler } from "../utils/error-handler.js";
+import { openSidebarFrame } from "../modules/sidebar-manager.js";
 import { bookingSrc, decorateIframe } from "../utils/iframe-factory.js";
 import { holdFocusInModal } from "../../utils/modal-focus.js";
 import type { DesignApi, DesignInstaller } from "./entry.js";
 
 declare const __MG_DESIGN_CHUNK__: string;
+declare const __MG_VIDEO_CHUNK__: string;
+type VideoApi = typeof import("../video.js").videoApi;
+let video: Promise<VideoApi> | undefined;
+const runtime = { openSidebarFrame, ModalManager, errorHandler, bookingSrc, decorateIframe, holdFocusInModal };
+
+export function loadVideo(): Promise<VideoApi> {
+  const installed = () => (window as Window & { __meetergoVideo?: VideoApi }).__meetergoVideo;
+  if (!video) {
+    const load = (base: string) => inject(base + __MG_VIDEO_CHUNK__, installed);
+    video = load(scriptBase || CDN_BASE)
+      .catch(error => {
+        if (scriptBase && scriptBase !== CDN_BASE) return load(CDN_BASE);
+        throw error;
+      })
+      .then(() => {
+        const api = installed()!;
+        api.setRuntime(runtime);
+        return api;
+      });
+  }
+  return video;
+}
 
 export const CDN_BASE = "https://cdn.meetergo.com/v4/";
 const LOAD_TIMEOUT_MS = 10_000;
@@ -45,18 +68,18 @@ function installer(): DesignInstaller | undefined {
 export function loadedDesign(): DesignApi | null {
   if (api) return api;
   const install = installer();
-  if (install) api = install({ ModalManager, errorHandler, bookingSrc, decorateIframe, holdFocusInModal });
+  if (install) api = install(runtime);
   return api;
 }
 
-function inject(url: string): Promise<void> {
+function inject(url: string, registered: () => unknown = installer): Promise<void> {
   return new Promise((resolve, reject) => {
     const s = document.createElement("script");
     s.async = true;
     s.src = url;
     s.setAttribute("data-meetergo-design-chunk", "");
     const timer = setTimeout(() => { s.onload = s.onerror = null; reject(new Error("timeout")); }, LOAD_TIMEOUT_MS);
-    s.onload = () => { clearTimeout(timer); installer() ? resolve() : reject(new Error("chunk did not register")); };
+    s.onload = () => { clearTimeout(timer); registered() ? resolve() : reject(new Error("chunk did not register")); };
     s.onerror = () => { clearTimeout(timer); s.parentNode?.removeChild(s); reject(new Error(`failed to load ${url}`)); };
     (document.head || document.documentElement).appendChild(s);
   });

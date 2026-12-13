@@ -11,12 +11,16 @@
  *   - Host page made inert while open, so focus cannot slip behind the modal
  */
 
-import { createIframe } from "../utils/iframe-factory.js";
+// Strip the standalone eager loading path from the CDN build.
+declare const __MG_CDN__: boolean;
+
+import { watchFrame } from "../core/frame.js";
+import { bookingSrc, createIframe } from "../utils/iframe-factory.js";
 import { domCache } from "../utils/dom-cache.js";
 import { errorHandler } from "../utils/error-handler.js";
 import type { EventBus } from "../core/event-bus.js";
 import type { PrerenderManager } from "../core/prerender.js";
-import type { MeetergoPrefill, NamespaceConfig } from "../types/index.js";
+import type { NamespaceConfig } from "../types/index.js";
 import { holdFocusInModal, ModalFocusHandle } from "../../utils/modal-focus.js";
 
 // Visibility flips after the fade on close; on open it must flip at once,
@@ -35,7 +39,77 @@ export class ModalManager {
   protected currentLink: string | null = null;
   private currentColorSchemeHandle: { stop(): void } | null = null;
   private loadTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  private openCount = 0;
+  private clearTimer?: number;
+  private stopWatching?: () => void;
+  private previousOverflow = "";
+  private completed = false;
+  private createdAt = 0;
+  private warmed = false;
+
+  /** Explicit preload and normal open share a single connected document. */
+  prepare(link: string): void {
+    if (!this.isOpen() && !this.config.disableModal) {
+      this.initialize();
+      this.mount(link, {}, true);
+    }
+  }
+
+  private discard(): void {
+    window.clearTimeout(this.clearTimer);
+    this.stopWatching?.();
+    this.stopWatching = undefined;
+    const el = this.contentEl();
+    if (el) el.textContent = "";
+    this.currentLink = null;
+  }
+
+  private expire(): void {
+    const options = this.config.prerender;
+    const ttl = options && options.fullReloadTTL !== undefined ? options.fullReloadTTL : 900000;
+    const delay = options === false || this.completed ? 300 : Math.max(0, this.createdAt + ttl - Date.now());
+    this.clearTimer = window.setTimeout(() => { if (!this.isOpen()) this.discard(); }, delay);
+  }
+
+  private mount(link: string, params: Record<string,string>, warm: boolean): void {
+    const content = this.contentEl();
+    if (!content) return;
+    window.clearTimeout(this.clearTimer);
+    const existing = content.querySelector("iframe");
+    const src = bookingSrc(link, this.config, params);
+    if (this.config.prerender !== false && !this.completed && this.currentLink === link && existing?.src === src) {
+      if (warm) this.expire();
+      else if (!this.isOpen()) {
+        this.openModal();
+        if (!this.warmed) this.bus.emit("bookerReopened", {link});
+        this.warmed = false;
+        existing.contentWindow?.postMessage({ event: "meetergo:resume" }, new URL(src).origin);
+      }
+      return;
+    }
+    if (existing) this.bus.emit("bookerReloaded", { link });
+    this.discard();
+    this.completed = false;
+    this.createdAt = Date.now();
+    this.warmed = warm;
+    this.currentLink = link;
+    this.showSkeleton();
+    errorHandler.announce("Loading booking calendar…");
+    this.bus.emit("modal_loading", {});
+    const {iframe} = createIframe({ ...this.config, link, ns: this.ns, extraParams: params, skipColorSchemeSync: true });
+    iframe.name = "meetergo-embedded-modal";
+    iframe.setAttribute("loading", "eager");
+    iframe.style.height = "100%";
+    iframe.style.minHeight = "0";
+    content.appendChild(iframe);
+    this.stopWatching = watchFrame(iframe, this.config, this.bus, () => {
+      this.hideSkeleton();
+    }, () => {
+      this.completed = true;
+      if (!this.isOpen()) this.discard();
+    });
+    if (warm) this.expire();
+    else this.openModal();
+  }
 
   constructor(ns: string, bus: EventBus, config: NamespaceConfig, prerender: PrerenderManager | null) {
     this.ns = ns;
@@ -57,12 +131,16 @@ export class ModalManager {
 
     this.initialize();
 
+    if (typeof __MG_CDN__ !== "undefined" || this.config.loading === "intent") {
+      this.mount(link, extraParams, false);
+      return;
+    }
+    window.clearTimeout(this.clearTimer);
     // Smart reuse: same link already loaded → just show, fire bookerReopened
     if (this.currentLink === link && !this.isOpen()) {
       const modalContent = this.contentEl();
       const existingIframe = modalContent?.querySelector("iframe");
       if (existingIframe) {
-        this.openCount++;
         this.openModal();
         this.bus.emit("bookerReopened", { link });
         return;
@@ -138,7 +216,6 @@ export class ModalManager {
       this.hideSkeleton();
       errorHandler.announce("Booking calendar loaded.");
       this.bus.emit("linkReady", {});
-      this.openCount++;
     }, { once: true });
 
     iframe.addEventListener("error", () => {
@@ -155,6 +232,8 @@ export class ModalManager {
     const modal = this.chromeRoot();
     if (!modal) return;
 
+    if (!this.isOpen()) this.previousOverflow = document.body.style.overflow;
+    if (this.config.loading === "intent") modal.removeAttribute("inert");
     this.showChrome(modal);
     document.body.style.overflow = "hidden";
 
@@ -170,10 +249,12 @@ export class ModalManager {
     const modal = this.chromeRoot();
     if (!modal) return;
 
+    if (!this.isOpen()) return;
     this.clearLoadTimeout();
     this.hideChrome(modal);
-    document.body.style.overflow = "";
-    this.hideSkeleton();
+    document.body.style.overflow = this.previousOverflow;
+    if (this.config.loading !== "intent") this.hideSkeleton();
+    if (this.config.loading === "intent") modal.setAttribute("inert", "");
 
     // Return prerendered iframe to parking
     if (this.prerender && this.currentLink) {
@@ -187,8 +268,10 @@ export class ModalManager {
     this.currentColorSchemeHandle?.stop();
     this.currentColorSchemeHandle = null;
 
-    if (!preserveContent) {
-      setTimeout(() => {
+    if (this.config.loading === "intent") {
+      this.expire();
+    } else if (!preserveContent) {
+      this.clearTimer = window.setTimeout(() => {
         const content = this.contentEl();
         if (content) content.innerHTML = "";
       }, 300);
@@ -210,6 +293,8 @@ export class ModalManager {
   destroy(): void {
     if (this.isOpen()) this.closeModal();
     this.keydownHandler && document.removeEventListener("keydown", this.keydownHandler);
+    window.clearTimeout(this.clearTimer);
+    this.stopWatching?.();
     this.removeChrome();
   }
 

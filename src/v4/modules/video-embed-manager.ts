@@ -243,13 +243,13 @@ export class VideoEmbedManager {
     state: VideoState,
     abort: AbortController
   ): void {
-    const { loader, closeBtn, ctaBtn, playBtn, muteBtn, progressWrap, progressBar, cta, overlay } = els;
+    const { closeBtn, ctaBtn, playBtn, muteBtn, progressBar } = els;
     const sig = abort.signal;
 
     // Container click → expand
     container.addEventListener("click", () => {
       if (!state.isExpanded) {
-        this.expand(videoId, container, video, els, cfg, state);
+        this.expand(videoId, container, video, els, state);
       }
     }, { signal: sig });
 
@@ -300,7 +300,6 @@ export class VideoEmbedManager {
     container: HTMLElement,
     video: HTMLVideoElement,
     els: ReturnType<VideoEmbedManager["buildVideoElements"]>["elements"],
-    cfg: VideoEmbedConfig,
     state: VideoState
   ): void {
     state.isExpanded = true;

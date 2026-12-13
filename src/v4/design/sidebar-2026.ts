@@ -1,3 +1,4 @@
+import { connectOnIntent } from "../core/intent.js";
 /**
  * Design 2026 — sidebar: edge tab + floating sheet.
  *
@@ -47,6 +48,8 @@ interface Entry {
   host: HTMLElement;
   layer: HTMLElement;
   sheet: HTMLElement;
+  link: string;
+  stop?: () => void;
   tab: HTMLButtonElement;
   close: HTMLButtonElement;
   listeners: Listeners;
@@ -79,7 +82,7 @@ export class Sidebar2026Manager {
       const copy = copyFor(lang);
       const label = config.buttonText || copy.book;
       const avatarOpt = config.avatar ?? "host";
-      const shadow = createShadowHost(`mg-${this.ns}-sidebar-2026-${position}`, CSS, 999995, brandTokens(config.backgroundColor, config.textColor));
+      const shadow = createShadowHost(`mg-${this.ns}-sidebar-2026-${position}`, CSS, 999995, brandTokens(config.backgroundColor, config.textColor), config.matchWebsite);
       host = shadow.host;
       const root = shadow.root;
       let alive = true;
@@ -88,6 +91,7 @@ export class Sidebar2026Manager {
       // ── Edge tab
       const edock = el("div", `edock ${position}`);
       const tab = el("button", `edge sh enter ${position}`, { type: "button", "aria-label": label, "aria-haspopup": "dialog", "aria-expanded": "false" });
+      connectOnIntent(tab, config.link);
       const btnPos = config.buttonPosition ?? "middle-right";
       if (btnPos.includes("top")) edock.style.top = "120px";
       else if (btnPos.includes("bottom")) edock.style.bottom = "120px";
@@ -110,7 +114,7 @@ export class Sidebar2026Manager {
       const header = new HostHeader(40, avatarOpt, label, copy, titleId);
       header.close.style.marginLeft = "auto";
       const iframe = document.createElement("iframe");
-      iframe.src = rt.bookingSrc(config.link, this.iframeOptions);
+      if (this.iframeOptions.loading !== "intent") iframe.src = rt.bookingSrc(config.link, this.iframeOptions);
       iframe.title = "Meetergo booking sidebar";
       iframe.setAttribute("allow", "payment");
       rt.decorateIframe(iframe, this.iframeOptions);
@@ -136,7 +140,7 @@ export class Sidebar2026Manager {
       }));
 
       document.body.appendChild(host);
-      this.entries.set(position, { host, layer, sheet, tab, close: header.close, listeners: ls, focus: null });
+      this.entries.set(position, { link: config.link, host, layer, sheet, tab, close: header.close, listeners: ls, focus: null });
     } catch (err) {
       ls.clear();
       host?.parentNode?.removeChild(host);
@@ -151,6 +155,7 @@ export class Sidebar2026Manager {
   open(position: SidebarPosition = "right"): void {
     const e = this.entries.get(position);
     if (!e || this.isOpen(position)) return;
+    rt.openSidebarFrame(e, e.sheet.querySelector("iframe")!, this.iframeOptions, this.bus);
     e.layer.setAttribute("data-open", "true");
     e.layer.removeAttribute("inert");
     e.tab.setAttribute("aria-expanded", "true");
@@ -182,6 +187,7 @@ export class Sidebar2026Manager {
     const e = this.entries.get(position);
     if (!e) return;
     e.focus?.release();
+    e.stop?.();
     e.listeners.clear();
     e.host.parentNode?.removeChild(e.host);
     this.entries.delete(position);

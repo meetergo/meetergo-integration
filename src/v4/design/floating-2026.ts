@@ -1,3 +1,4 @@
+import { connectOnIntent } from "../core/intent.js";
 /**
  * Design 2026 — floating pill + launcher card.
  *
@@ -72,7 +73,7 @@ export class FloatingButton2026 {
     const avatarOpt = config.avatar ?? "host";
     const position = config.position ?? "bottom-right";
 
-    const { host, root } = createShadowHost(config.domId ?? `mg-${this.ns}-float-btn`, CSS, 999990, brandTokens(config.backgroundColor, config.textColor));
+    const { host, root } = createShadowHost(config.domId ?? `mg-${this.ns}-float-btn`, CSS, 999990, brandTokens(config.backgroundColor, config.textColor), config.matchWebsite);
     const ls = new Listeners();
     this.host = host;
     this.listeners = ls;
@@ -84,6 +85,7 @@ export class FloatingButton2026 {
 
     // ── Pill
     const pill = el("button", "pill sh enter", { type: "button" });
+    connectOnIntent(pill, config.link);
     const avatar = new Avatar(40, avatarOpt);
     if (avatarOpt === false) pill.classList.add("noav");
     else pill.appendChild(avatar.node);
@@ -196,7 +198,11 @@ export class FloatingButton2026 {
         .catch(() => { try { apply(null); } catch { /* render stays as is */ } });
     };
     ls.add(whenIdleOrEngaged(pill, load));
-    ls.add(watchClock(() => { if (this.loaded) refresh(); }));
+    ls.add(watchClock(() => {
+      if (!this.loaded) return;
+      refresh();
+      if (showNext && !document.hidden && launch.hidden) load();
+    }));
 
     const openLauncher = () => {
       pill.hidden = true;

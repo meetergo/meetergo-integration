@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "outDir": "./dist/tsc", "rootDir": "./src" },
+  "include": ["src/v4/**/*.ts"],
+  "exclude": ["node_modules", "**/*.test.ts"]
+}
