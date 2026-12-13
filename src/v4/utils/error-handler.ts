@@ -27,7 +27,8 @@ export class ErrorHandler {
 
   constructor() {
     if (typeof document !== "undefined") {
-      this.ensureContainers();
+      if (document.body) this.ensureContainers();
+      else document.addEventListener("DOMContentLoaded", () => this.ensureContainers(), { once: true });
     }
   }
 
@@ -112,6 +113,9 @@ export class ErrorHandler {
   // ── Private ───────────────────────────────────────────────────────────────
 
   private ensureContainers(): void {
+    // The full SDK, lightweight embed and optional video can coexist.
+    this.notificationContainer = document.getElementById("mg-v4-notifications");
+    this.liveRegion = document.getElementById("mg-v4-live-region");
     if (!this.notificationContainer) {
       this.notificationContainer = document.createElement("div");
       this.notificationContainer.id = "mg-v4-notifications";
@@ -123,8 +127,7 @@ export class ErrorHandler {
         maxWidth: "400px",
         pointerEvents: "none",
       });
-      const attach = () => document.body.appendChild(this.notificationContainer!);
-      document.body ? attach() : document.addEventListener("DOMContentLoaded", attach);
+      document.body.appendChild(this.notificationContainer);
     }
 
     if (!this.liveRegion) {
@@ -149,8 +152,7 @@ export class ErrorHandler {
         clip: "rect(0,0,0,0)",
         whiteSpace: "nowrap",
       });
-      const attach = () => document.body.appendChild(this.liveRegion!);
-      document.body ? attach() : document.addEventListener("DOMContentLoaded", attach);
+      document.body.appendChild(this.liveRegion);
     }
   }
 

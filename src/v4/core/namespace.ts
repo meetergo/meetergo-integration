@@ -20,6 +20,9 @@
  *   destroy()
  */
 
+// Strip the standalone eager loading path from the CDN build.
+declare const __MG_CDN__: boolean;
+
 import { EventBus } from "./event-bus.js";
 import { PrerenderManager } from "./prerender.js";
 import { ModalManager } from "../modules/modal-manager.js";
@@ -32,7 +35,7 @@ import { cssInjector, injectAllBaseStyles } from "../utils/css-injector.js";
 import { domCache } from "../utils/dom-cache.js";
 import { errorHandler } from "../utils/error-handler.js";
 import { resolveDesign, scriptTagDesign } from "../design/resolve.js";
-import { loadDesign, loadedDesign } from "../design/loader.js";
+import { loadDesign, loadedDesign, loadVideo } from "../design/loader.js";
 import type { DesignApi } from "../design/entry.js";
 
 import type {
@@ -42,6 +45,7 @@ import type {
   InlineEmbedConfig,
   SidebarPosition,
   MeetergoEvent,
+  MeetergoEventEnvelope,
   EventHandler,
   WildcardHandler,
   NamespaceHandle,
@@ -54,6 +58,8 @@ interface SidebarLike { toggle(position?: SidebarPosition): void; destroy(): voi
 /** What every floating button / video implementation offers the namespace. */
 interface Destroyable { destroy(): void; }
 
+declare const __MG_VIDEO_CHUNK__: string;
+
 export class MeetergoNamespace {
   readonly id: string;
 
@@ -63,7 +69,7 @@ export class MeetergoNamespace {
 
   private modal: ModalManager;
   private sidebar: SidebarManager;
-  private video: VideoEmbedManager;
+  private video?: VideoEmbedManager;
   private floatingBtn: FloatingButton;
 
   // ── Design 2026 (opt-in; the code lives in a lazily loaded chunk) ─────────
@@ -72,6 +78,7 @@ export class MeetergoNamespace {
   private modalDesign: WidgetDesign;
   private modal2026: ModalManager | null = null;
   private modal2026Failed = false;
+  private modalRequest = 0;
   private sidebar2026: SidebarLike | null = null;
   private video2026: Destroyable | null = null;
   private floating2026: Destroyable | null = null;
@@ -91,14 +98,14 @@ export class MeetergoNamespace {
 
     // Prerender manager (disabled if config.prerender === false)
     this.prerender =
-      config.prerender !== false
+      typeof __MG_CDN__ === "undefined" && config.loading !== "intent" && config.prerender !== false
         ? new PrerenderManager(id, typeof config.prerender === "object" ? config.prerender : {}, this.config)
         : null;
 
     // Modules
     this.modal = new ModalManager(id, this.bus, this.config, this.prerender);
     this.sidebar = new SidebarManager(id, this.bus, this.config);
-    this.video = new VideoEmbedManager(id, this.bus, (link) => this.modal.openWithLink(link));
+
     this.floatingBtn = new FloatingButton(id, (link) => this.modal.openWithLink(link));
     this.formListener = new FormListenerManager(id, (link, prefill) =>
       this.withModal(undefined, (m) => m.openWithLink(link, prefill))
@@ -119,13 +126,13 @@ export class MeetergoNamespace {
       this.bus.on("*", this.config.onEvent as WildcardHandler);
     }
     if (this.config.onBookingSuccessful) {
-      this.bus.on("bookingSuccessful", (env) =>
+      this.bus.on("bookingSuccessful", (env: MeetergoEventEnvelope) =>
         this.config.onBookingSuccessful!(env.data as Parameters<NonNullable<NamespaceConfig["onBookingSuccessful"]>>[0])
       );
     }
     // Legacy v3 onSuccess
     if (this.config.onSuccess) {
-      this.bus.on("bookingSuccessful", (env) =>
+      this.bus.on("bookingSuccessful", (env: MeetergoEventEnvelope) =>
         this.config.onSuccess!(env.data as Parameters<NonNullable<NamespaceConfig["onSuccess"]>>[0])
       );
     }
@@ -134,10 +141,10 @@ export class MeetergoNamespace {
     const sb = this.config.sidebar;
     const ve = this.config.videoEmbed;
     const locale = this.config.prefill?.locale;
-    const open2026 = (link: string) => this.withModal(undefined, (m) => m.openWithLink(link));
+    const open2026 = (link: string) => this.withModal(this.config.ui?.design ?? "2026", (m) => m.openWithLink(link));
 
     // Start fetching the design chunk early if anything here uses it
-    if (this.modalDesign === "2026") loadDesign().catch(() => undefined);
+    if (this.modalDesign === "2026" && !ve) loadDesign().catch(() => undefined);
 
     // Floating button
     if (fb) {
@@ -165,17 +172,31 @@ export class MeetergoNamespace {
       }
     }
 
-    // Video embed
     if (ve) {
-      if (resolveDesign(ve.design, this.design) === "2026") {
-        this.with2026("video", (api) => {
-          const w = new api.Video2026Manager(this.id, this.bus, open2026, locale);
-          this.video2026 = w;
-          return w.create(ve);
-        }, () => { this.video.create(ve).catch(console.error); });
-      } else {
-        this.video.create(ve).catch(console.error);
-      }
+      const modern = resolveDesign(ve.design, this.design) === "2026";
+      const create = (Classic: typeof VideoEmbedManager, Modern?: DesignApi["Video2026Manager"]) => {
+        if (this.destroyed) return;
+        const classic = () => {
+          this.video = new Classic(this.id, this.bus, link => this.modal.openWithLink(link));
+          this.video.create(ve).catch(console.error);
+        };
+        if (!modern) return classic();
+        const show = (Video: NonNullable<DesignApi["Video2026Manager"]>) => {
+          const widget = new Video(this.id, this.bus, open2026, locale);
+          this.video2026 = widget;
+          return widget.create(ve);
+        };
+        if (Modern) {
+          // The video chunk contains its own launcher. Defer the modal design
+          // until a visitor actually expands the video.
+          this.bus.once("videoExpanded", () => { loadDesign().catch(() => undefined); });
+          show(Modern).catch(() => { if (!this.destroyed) classic(); });
+        } else this.with2026("video", api => show(api.Video2026Manager!), classic);
+      };
+      if (typeof __MG_VIDEO_CHUNK__ === "undefined") create(VideoEmbedManager);
+      else loadVideo().then(api => create(api.VideoEmbedManager, api.Video2026Manager), () => {
+        if (!this.destroyed) this.floatingBtn.create({ link: ve.bookingLink, text: ve.bookingCta });
+      });
     }
 
     // Form listeners
@@ -184,7 +205,7 @@ export class MeetergoNamespace {
     }
 
     // Inline iframe auto-parse
-    if (this.config.enableAutoResize !== false) {
+    if (this.config.loading !== "intent" && this.config.enableAutoResize !== false) {
       if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", () => this.inlineEmbed.parseDOM());
       } else {
@@ -211,12 +232,18 @@ export class MeetergoNamespace {
 
   closeModal(): void {
     this.assertAlive();
+    this.modalRequest++;
     this.modal.closeModal();
     if (this.modal2026?.isOpen()) this.modal2026.closeModal();
   }
 
   isModalOpen(): boolean {
     return this.modal.isOpen() || !!this.modal2026?.isOpen();
+  }
+
+  triggerSidebar(link: string, trigger: HTMLElement): void {
+    if (this.config.sidebar) this.toggleSidebar(this.config.sidebar.position);
+    else this.sidebar.trigger(link, trigger);
   }
 
   toggleSidebar(position: SidebarPosition = "right"): void {
@@ -249,9 +276,9 @@ export class MeetergoNamespace {
    * listener; the iframe message carries no namespace, so the SDK broadcasts
    * to every live namespace.
    */
-  emitBookingPageEvent(event: MeetergoEventName, data: unknown): void {
+  emitBookingPageEvent(event: MeetergoEventName, data: unknown, report: boolean): void {
     if (this.destroyed) return;
-    this.bus.emit(event, data);
+    this.bus.emit(event, data, report);
   }
 
   /** Live-update UI / theme for all iframes in this namespace. */
@@ -271,7 +298,13 @@ export class MeetergoNamespace {
 
   /** Explicitly warm up a link in the prerender cache. */
   warmUp(link: string): void {
-    this.prerender?.warmUp(link);
+    if (this.config.loading === "intent" && this.config.prerender !== false) {
+      this.withModal(undefined, m => m.prepare(link));
+    } else this.prerender?.warmUp(link);
+  }
+
+  removeInline(el: HTMLElement): void {
+    this.inlineEmbed.removeEmbed(el);
   }
 
   /** Programmatic inline embed. */
@@ -302,7 +335,7 @@ export class MeetergoNamespace {
 
     this.modal.destroy();
     this.sidebar.destroy();
-    this.video.destroy();
+    this.video?.destroy();
     this.floatingBtn.destroy();
     this.modal2026?.destroy();
     this.sidebar2026?.destroy();
@@ -355,13 +388,14 @@ export class MeetergoNamespace {
    * the classic modal opens instead. The other modal is closed first.
    */
   private withModal(design: WidgetDesign | undefined, fn: (modal: ModalManager) => void): void {
+    const request = ++this.modalRequest;
     if (resolveDesign(design, this.modalDesign) !== "2026" || this.modal2026Failed) {
       if (this.modal2026?.isOpen()) this.modal2026.closeModal();
       fn(this.modal);
       return;
     }
     const use = () => {
-      if (this.destroyed) return;
+      if (request !== this.modalRequest || this.destroyed) return;
       const m = this.getModal2026() ?? this.modal;
       if (m !== this.modal && this.modal.isOpen()) this.modal.closeModal();
       if (m === this.modal && this.modal2026?.isOpen()) this.modal2026.closeModal();

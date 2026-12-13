@@ -66,6 +66,7 @@ export type {
   WildcardHandler,
   LinkReadyEvent,
   LinkFailedEvent,
+  BookingStartedEvent,
   BookingSuccessfulEvent,
   BookingCancelledEvent,
   BookingRescheduledEvent,

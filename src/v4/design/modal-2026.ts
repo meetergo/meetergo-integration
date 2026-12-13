@@ -92,7 +92,7 @@ export function defineModal2026(): Modal2026Ctor {
     protected createModalElements(): void {
       const lang = detectLang(this.config.prefill?.locale);
       const copy = copyFor(lang);
-      const { host, root } = createShadowHost(this.modalId(), CSS, 1000000, brandTokens(this.brandColor));
+      const { host, root } = createShadowHost(this.modalId(), CSS, 1000000, brandTokens(this.brandColor), this.config.floatingButton?.matchWebsite || this.config.videoEmbed?.matchWebsite);
       const ls = new Listeners();
 
       const wrap = el("div", "wrap", { "data-open": "false" });

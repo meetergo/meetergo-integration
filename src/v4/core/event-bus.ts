@@ -49,7 +49,7 @@ export class EventBus {
    * Subscribe to an event once; auto-removes after first invocation.
    */
   once(event: string, handler: AnyHandler): void {
-    const wrapper: AnyHandler = (payload) => {
+    const wrapper: AnyHandler = (payload: MeetergoEventEnvelope) => {
       (handler as (p: unknown) => void)(payload);
       this.off(event, wrapper);
     };
@@ -59,13 +59,18 @@ export class EventBus {
   /**
    * Emit an event. Delivers to named handlers first, then wildcard handlers.
    */
-  emit<T = unknown>(eventName: string, data: T): void {
+  emit<T = unknown>(eventName: string, data: T, report = true): void {
     const envelope: MeetergoEventEnvelope<T> = {
       event: eventName,
       namespace: this.ns,
       data,
       ts: Date.now(),
     };
+
+    // Site analytics integrations receive names only, never URLs, answers or booking data.
+    if (report && typeof window !== "undefined" && ["bookerViewed", "modalOpened", "sidebarOpened", "bookingStarted", "linkReady", "linkFailed", "bookingSuccessful"].includes(eventName)) {
+      window.dispatchEvent(new CustomEvent("meetergo:analytics", { detail: { event: eventName, namespace: this.ns } }));
+    }
 
     // Named handlers
     const named = this.handlers.get(eventName);

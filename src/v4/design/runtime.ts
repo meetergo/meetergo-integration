@@ -14,7 +14,10 @@ import type { ErrorHandler } from "../utils/error-handler.js";
 import type { bookingSrc, decorateIframe } from "../utils/iframe-factory.js";
 import type { holdFocusInModal } from "../../utils/modal-focus.js";
 
+import type { openSidebarFrame } from "../modules/sidebar-manager.js";
+
 export interface DesignRuntime {
+  openSidebarFrame: typeof openSidebarFrame;
   ModalManager: typeof ModalManager;
   errorHandler: ErrorHandler;
   bookingSrc: typeof bookingSrc;

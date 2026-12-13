@@ -48,13 +48,30 @@ Add `class="meetergo-iframe"` and `data-src` to any element:
 <div
   class="meetergo-iframe"
   data-src="https://cal.meetergo.com/your-booking-link"
-  style="min-height: 600px;">
+  data-meetergo-height="min(700px,85vh)">
 </div>
 ```
 
 Optional attributes:
 - `data-align="left|center|right"` — horizontal alignment
-- `data-prefill-email`, `data-prefill-name`, etc. — pre-fill fields
+- `data-meetergo-prefill-email`, `data-meetergo-prefill-name`, etc. — pre-fill fields
+
+### Lightweight inline embed
+
+For a page that only needs an inline booking, use this complete snippet.
+The optional height hint is replaced when the booking page reports its size.
+A routing form that requests a modal loads the full SDK on demand. Use
+`integration.js` for direct API calls, namespaces and widget configuration.
+
+```html
+<div class="meetergo-iframe" data-meetergo-lite
+     data-src="https://cal.meetergo.com/your-booking-link"
+     data-meetergo-height="min(700px,85vh)"
+     style="min-height:var(--mg-reserved-height,0);--mg-reserved-height:min(700px,85vh)">
+  <a data-meetergo-fallback href="https://cal.meetergo.com/your-booking-link">Book a meeting</a>
+</div>
+<script defer src="https://cdn.meetergo.com/v4/inline.js"></script>
+```
 
 ### Modal (Popup)
 
@@ -150,24 +167,37 @@ Options read only in design 2026: `showNextSlot` (default `true`), `avatar`
 (`"host"` default, an image URL, or `false`), `subline` (override text) and, on
 `videoEmbed`, `captionsSrc` (WebVTT). Host, meeting type and next times come
 from `GET <booking origin>/api/embed/link-card?link=&tz=&lang=`, fetched lazily
-(idle, hover, focus or visibility), cached per link for the page lifetime; if it
-fails the widgets render without photo and times. Default copy follows
+(idle, hover, focus or visibility), and shared for one minute per link, language and time zone.
+If the request fails the widgets render without a photo or times. Default copy follows
 `prefill.locale`, then `<html lang>`, then the browser (de, en, fr, es, pl).
 Clicking a time opens the booking page with `?<slotParam>=<ISO start>` (merged
 with the link's own params) when the link card names a `slotParam`. When it is
 `null` (the booking page cannot preselect a slot), clicking a time opens the
 plain booking link, and the visitor picks the time again there.
 
-The 2026 code is not in `integration.js`: it ships as a content-hashed chunk
-(`design-2026.<hash>.js`, same CDN directory as the script) that is loaded only
-when a widget resolves to design "2026". Classic pages never request it. If the
-chunk, shadow DOM or anything in the 2026 setup fails, the classic widget is
-rendered instead. `npm run build-v4` builds both; `scripts/deploy-cdn.sh`
-uploads the chunk before `integration.js`, snapshots the live entry points for
-rollback (`scripts/deploy-cdn.sh --rollback <timestamp>`), then verifies.
+Set `matchWebsite: true` on a 2026 widget to pick up the website's styling
+and the visitor's light or dark preference. Mark your preferred button with
+`data-meetergo-style` to select its font, background and corner radius.
+Existing widgets keep their original appearance by default.
 
-Try it in `test-design-2026.html` (mocked link card) after `npm run build-v4`;
-browser smoke test: `node scripts/smoke-design-2026.mjs`.
+The design and video scripts load only when needed. If the design fails to
+load, the classic widget takes over. A failed video script falls back to a
+floating booking button.
+
+### Testing and release
+
+Run `npm test -- --runInBand`, `npm run build` and `npm run build-v4`, then
+`npm run test:browser` with Playwright and its Chromium, Firefox and WebKit
+browsers installed. Set `PLAYWRIGHT_CORE` to the Playwright module path if
+it lives outside this project. The build checks gzip size limits.
+
+Publish the SDK before enabling snippets that reference `inline.js` in the
+dashboard. `scripts/deploy-cdn.sh` uploads and verifies hashed design and
+video dependencies first, snapshots existing entry points, then updates and
+verifies the rolling v4 and v5 scripts. Use
+`scripts/deploy-cdn.sh --rollback <timestamp>` to restore them. On the first
+release of the lightweight script, rollback leaves that new URL available
+for sites already using it. The legacy S3 scripts stay frozen.
 
 ### Prefill
 
@@ -241,13 +271,14 @@ Available events:
 
 | Event | Fired when |
 |---|---|
-| `linkReady` | Iframe loaded successfully |
+| `linkReady` | The booking page signalled readiness or sent a valid height |
 | `linkFailed` | Iframe failed to load (timeout or error) |
 | `bookingSuccessful` | A booking was completed. It may still need double opt-in or host confirmation (see `bookingType`) |
 | `bookingCancelled` | The booker cancelled on a cancellation page framed in your site. Data: `{ appointmentId }`, one event per cancelled date. On a group meeting it means this booker gave up their seat, and the meeting may continue for others |
 | `bookingRescheduled` | The booker rescheduled on a reschedule page framed in your site. Data: `{ appointmentId, previousAppointmentId, startTime }`. The ids differ when a group booker moved to another appointment |
 | `modalOpened` | Modal opened |
 | `modalClosed` | Modal closed |
+| `bookingStarted` | First interaction with the embedded form or calendar, once per document |
 | `bookerViewed` | Booking page scrolled into view (inline) |
 | `bookerReopened` | Same-link modal shown again without reload |
 | `bookerReloaded` | Modal opened with a different link |
@@ -327,7 +358,40 @@ Warm up a booking page before the user clicks — modal opens instantly:
 meetergo('prerender', { link: 'https://cal.meetergo.com/your-booking-link' });
 ```
 
-Prerendering also happens automatically for floating button links.
+On the rolling v4 and v5 CDN scripts, floating buttons and sidebars wait for
+a click to load the booking document. A launcher may still fetch its photo,
+next times and design assets. To defer the entire snippet, choose **Wait for
+a click** in the embed editor. This keeps the markup inside a template until
+activation. Sites with a consent manager can activate the snippet after consent.
+
+The standalone SDK keeps its eager default. On the CDN, explicit `prerender`
+or `preload` warms the modal in place. A closed modal can resume the same
+unfinished booking for up to 15 minutes from creation. Set
+`prerender.fullReloadTTL` in milliseconds to adjust that window, or
+`prerender: false` to disable reuse. Changing the link or prefill or completing
+the booking starts a fresh document on the next open.
+
+If the booking page reports an error or sends no readiness signal within 15
+seconds, the widget offers a direct link. For lazy inline embeds the timer
+starts when the frame reaches the viewport.
+
+### Diagnostics and analytics
+
+Run `meetergo.diagnostics()` with the full SDK to check script count, possible
+duplicates, namespace count, unbound elements and load failures. Existing
+`meetergo('on', ...)` callbacks keep their payloads. For local analytics,
+listen for events containing only the event name and namespace.
+
+```js
+window.addEventListener('meetergo:analytics', ({ detail }) => {
+  const { event, namespace } = detail;
+  // Forward these two fields to your own analytics after consent.
+});
+```
+
+Events include `bookerViewed`, `modalOpened`, `sidebarOpened`, `linkReady`,
+`linkFailed`, `bookingStarted` and `bookingSuccessful`. The host page decides
+whether to forward them.
 
 ---
 

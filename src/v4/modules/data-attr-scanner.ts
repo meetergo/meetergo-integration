@@ -18,148 +18,140 @@
  * Uses MutationObserver for SPA compatibility.
  */
 
-const BOUND_ATTR      = "data-mg-bound";
-const LINK_ATTR       = "data-meetergo-link";
+const BOUND_ATTR = "data-mg-bound";
+const LINK_ATTR = "data-meetergo-link";
 /** v3 backwards-compat: class="meetergo-modal-button" link="https://..." */
-const V3_BTN_CLASS    = "meetergo-modal-button";
+const V3_BTN_CLASS = "meetergo-modal-button";
 /** v3 inline embed: class="meetergo-iframe" data-src="..." */
 const V3_IFRAME_CLASS = "meetergo-iframe";
 
+const SELECTOR = `[${LINK_ATTR}],.${V3_BTN_CLASS},.${V3_IFRAME_CLASS}`;
+
 export interface DataAttrScannerCallbacks {
+  removeInline: (el: HTMLElement) => void;
   openModal: (link: string, ns: string, prefill: Record<string, string>, design?: string) => void;
-  openSidebar: (ns: string) => void;
+  openSidebar: (ns: string, link: string, trigger: HTMLElement) => void;
   embedInline: (link: string, container: HTMLElement, ns: string, prefill: Record<string, string>) => void;
 }
 
 export class DataAttrScanner {
   private observer: MutationObserver | null = null;
-  private callbacks: DataAttrScannerCallbacks;
+  private triggers = new WeakSet<HTMLElement>();
+  active = false;
 
-  constructor(callbacks: DataAttrScannerCallbacks) {
-    this.callbacks = callbacks;
-  }
+  constructor(private callbacks: DataAttrScannerCallbacks) {}
 
-  /** Start scanning and watching for dynamic elements. */
   start(): void {
+    this.active = true;
     this.scan();
-
-    if (typeof MutationObserver !== "undefined") {
-      this.observer = new MutationObserver(() => this.scan());
-      this.observer.observe(document.body, { childList: true, subtree: true });
-    }
+    if (this.observer || typeof MutationObserver === "undefined") return;
+    this.observer = new MutationObserver((records) => {
+      const updated = new Set<HTMLElement>();
+      for (const record of records) {
+        if (record.type === "attributes") {
+          const el = record.target as HTMLElement;
+          if (el.matches(SELECTOR) || el.hasAttribute(BOUND_ATTR)) updated.add(el);
+          continue;
+        }
+        for (const node of record.removedNodes) {
+          if (!(node instanceof HTMLElement) || node.isConnected) continue;
+          if (node.hasAttribute(BOUND_ATTR)) this.callbacks.removeInline(node);
+          for (const child of node.querySelectorAll<HTMLElement>("[data-mg-bound]")) {
+            this.callbacks.removeInline(child);
+          }
+        }
+        for (const node of record.addedNodes) {
+          if (!(node instanceof HTMLElement) || !node.isConnected) continue;
+          if (node.matches(SELECTOR)) this.bind(node);
+          if (node.childElementCount) this.scan(node);
+        }
+      }
+      for (const el of updated) {
+        if (!el.isConnected) continue;
+        this.callbacks.removeInline(el);
+        this.bind(el);
+      }
+    });
+    this.observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributeFilter: [
+        LINK_ATTR,
+        "link",
+        "data-src",
+        "data-link",
+        "data-meetergo-layout",
+        "data-meetergo-ns",
+        "data-meetergo-config",
+      ],
+    });
   }
 
   stop(): void {
+    this.active = false;
     this.observer?.disconnect();
     this.observer = null;
   }
 
-  // ── Private ───────────────────────────────────────────────────────────────
+  scan(root: Document | HTMLElement = document): void {
+    for (const el of root.querySelectorAll<HTMLElement>(SELECTOR)) this.bind(el);
+  }
 
-  private scan(): void {
-    // v4 data-attribute API
-    const elements = document.querySelectorAll<HTMLElement>(
-      `[${LINK_ATTR}]:not([${BOUND_ATTR}])`
-    );
-    for (const el of elements) {
-      this.bind(el);
-    }
-
-    // v3 backwards-compat: meetergo-modal-button class + link attribute
-    const v3Elements = document.querySelectorAll<HTMLElement>(
-      `.${V3_BTN_CLASS}:not([${BOUND_ATTR}])`
-    );
-    for (const el of v3Elements) {
-      const link = el.getAttribute("link") ?? "";
-      if (link) {
-        el.setAttribute(LINK_ATTR, link);
-        this.bind(el);
-      }
-    }
-
-    // v3 inline iframe: class="meetergo-iframe" link="..." (or data-src="...")
-    const iframeElements = document.querySelectorAll<HTMLElement>(
-      `.${V3_IFRAME_CLASS}:not([${BOUND_ATTR}])`
-    );
-    for (const el of iframeElements) {
-      // `link` is the v3 attribute; existing embeds must keep working on v4
-      const link = el.getAttribute("data-src") ?? el.getAttribute("data-link") ?? el.getAttribute("link") ?? "";
-      if (link) {
-        const ns = el.getAttribute("data-meetergo-ns") ?? "default";
-        el.setAttribute(BOUND_ATTR, "true");
-        this.callbacks.embedInline(link, el, ns, {});
-      }
-    }
+  private read(el: HTMLElement) {
+    const inline = !el.hasAttribute(LINK_ATTR) && el.classList.contains(V3_IFRAME_CLASS);
+    const layout = inline ? "inline" : el.getAttribute("data-meetergo-layout") || "modal";
+    const link = inline
+      ? el.dataset.src || el.dataset.link || el.getAttribute("link")
+      : el.getAttribute(LINK_ATTR) || (el.classList.contains(V3_BTN_CLASS) && el.getAttribute("link"));
+    return { link, layout, ns: el.getAttribute("data-meetergo-ns") || "default" };
   }
 
   private bind(el: HTMLElement): void {
-    el.setAttribute(BOUND_ATTR, "true");
-
-    const link   = el.getAttribute(LINK_ATTR) ?? "";
-    const ns     = el.getAttribute("data-meetergo-ns") ?? "default";
-    const layout = el.getAttribute("data-meetergo-layout") ?? "modal";
-
+    if (el.hasAttribute("data-meetergo-lite")) return;
+    const { link, layout, ns } = this.read(el);
     if (!link) return;
-
-    const prefill = this.extractPrefill(el);
-    const design = el.getAttribute("data-meetergo-design") ?? undefined;
-
-    // data-meetergo-config='{"theme":"dark","layout":"month_view"}' — merge into prefill as URL params
-    const configAttr = el.getAttribute("data-meetergo-config");
-    if (configAttr) {
-      try {
-        const parsed = JSON.parse(configAttr) as Record<string, string>;
-        for (const [k, v] of Object.entries(parsed)) {
-          if (typeof v === "string" && !(k in prefill)) prefill[k] = v;
-        }
-      } catch {
-        // invalid JSON — ignore
-      }
-    }
-
     if (layout === "inline") {
-      // Embed immediately in the element
-      this.callbacks.embedInline(link, el, ns, prefill);
+      if (el.hasAttribute(BOUND_ATTR) && !this.triggers.has(el)) return;
+      // Keep any existing trigger registered. It reads the live layout on click.
+      el.setAttribute(BOUND_ATTR, "true");
+      this.callbacks.embedInline(link, el, ns, this.prefill(el));
       return;
     }
-
-    if (layout === "sidebar") {
-      el.addEventListener("click", (e) => {
-        e.preventDefault();
-        this.callbacks.openSidebar(ns);
-      });
+    if (this.triggers.has(el)) {
+      el.setAttribute(BOUND_ATTR, "true");
       return;
     }
-
-    // Default: modal. Read the link at click time: pages may change it after load.
-    el.addEventListener("click", (e) => {
-      e.preventDefault();
-      this.callbacks.openModal(el.getAttribute(LINK_ATTR) || link, ns, prefill, design);
-    });
-
-    // Keyboard accessibility
-    if (!el.hasAttribute("tabindex") && el.tagName !== "BUTTON" && el.tagName !== "A") {
-      el.setAttribute("tabindex", "0");
+    if (el.classList.contains(V3_BTN_CLASS) && !el.hasAttribute(LINK_ATTR)) el.setAttribute(LINK_ATTR, link);
+    el.setAttribute(BOUND_ATTR, "true");
+    this.triggers.add(el);
+    const open = (event: Event) => {
+      const current = this.read(el);
+      if (!this.active || !current.link || current.layout === "inline") return;
+      event.preventDefault();
+      if (current.layout === "sidebar") this.callbacks.openSidebar(current.ns, current.link, el);
+      else this.callbacks.openModal(current.link, current.ns, this.prefill(el), el.dataset.meetergoDesign);
+    };
+    el.addEventListener("click", open);
+    if (el.tagName !== "BUTTON" && el.tagName !== "A") {
+      if (!el.hasAttribute("tabindex")) el.tabIndex = 0;
       el.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          this.callbacks.openModal(el.getAttribute(LINK_ATTR) || link, ns, prefill, design);
-        }
+        if (e.key === "Enter" || e.key === " ") open(e);
       });
     }
   }
 
-  private extractPrefill(el: HTMLElement): Record<string, string> {
-    const prefill: Record<string, string> = {};
-    const prefix = "data-meetergo-prefill-";
-
-    for (const attr of el.attributes) {
-      if (attr.name.startsWith(prefix)) {
-        const key = attr.name.slice(prefix.length);
-        prefill[key] = attr.value;
-      }
+  private prefill(el: HTMLElement): Record<string, string> {
+    const result: Record<string, string> = {};
+    try {
+      const config = JSON.parse(el.dataset.meetergoConfig || "{}");
+      for (const [k, v] of Object.entries(config)) if (typeof v === "string") result[k] = v;
+    } catch {
+      /* malformed optional configuration */
     }
-
-    return prefill;
+    const prefix = "data-meetergo-prefill-";
+    for (const attr of el.attributes) {
+      if (attr.name.startsWith(prefix)) result[attr.name.slice(prefix.length)] = attr.value;
+    }
+    return result;
   }
 }

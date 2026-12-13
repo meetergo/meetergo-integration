@@ -23,5 +23,5 @@
     "lib": ["ES6", "DOM", "DOM.Iterable", "es2019"]
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["node_modules", "**/*.test.ts"]
+  "exclude": ["node_modules", "**/*.test.ts", "src/v4"]
 }

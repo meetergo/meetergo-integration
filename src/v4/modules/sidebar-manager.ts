@@ -1,3 +1,4 @@
+import { connectOnIntent } from "../core/intent.js";
 /**
  * Meetergo v4 — Sidebar Manager
  *
@@ -8,6 +9,7 @@
  *   - Multiple sidebars per page (via different namespaces)
  */
 
+import { watchFrame } from "../core/frame.js";
 import { errorHandler } from "../utils/error-handler.js";
 import { setIcon } from "../utils/icons.js";
 import { bookingSrc, decorateIframe } from "../utils/iframe-factory.js";
@@ -15,11 +17,37 @@ import type { NamespaceIframeOptions } from "../utils/iframe-factory.js";
 import type { EventBus } from "../core/event-bus.js";
 import type { SidebarConfig, SidebarPosition, Position } from "../types/index.js";
 
+interface SidebarFrame {
+  link: string;
+  stop?: () => void;
+  completed?: boolean;
+  trigger?: HTMLElement;
+}
+
+/** Both sidebar designs keep unfinished bookings alive across close and reopen. */
+export function openSidebarFrame(
+  entry: SidebarFrame,
+  iframe: HTMLIFrameElement,
+  options: NamespaceIframeOptions,
+  bus: EventBus
+): void {
+  if (options.loading !== "intent") return;
+  const src = bookingSrc(entry.link, options);
+  if (!entry.completed && iframe.src === src) {
+    iframe.contentWindow?.postMessage({ event: "meetergo:resume" }, new URL(src).origin);
+    return;
+  }
+  entry.stop?.();
+  entry.completed = false;
+  iframe.src = src;
+  entry.stop = watchFrame(iframe, options, bus, () => undefined, () => { entry.completed = true; });
+}
+
 export class SidebarManager {
   private readonly ns: string;
   private readonly bus: EventBus;
   private readonly iframeOptions: NamespaceIframeOptions;
-  private activeSidebars: Map<SidebarPosition, { sidebar: HTMLElement; toggle: HTMLElement; abort: AbortController }> = new Map();
+  private activeSidebars: Map<SidebarPosition, SidebarFrame & { sidebar: HTMLElement; toggle: HTMLElement; abort: AbortController }> = new Map();
 
   constructor(ns: string, bus: EventBus, iframeOptions: NamespaceIframeOptions = { forwardQueryParams: false }) {
     this.ns = ns;
@@ -27,7 +55,14 @@ export class SidebarManager {
     this.iframeOptions = iframeOptions;
   }
 
-  create(config: SidebarConfig): void {
+  trigger(link: string, trigger: HTMLElement): void {
+    const entry = this.activeSidebars.get("right");
+    if (entry?.link !== link) this.create({ link }, trigger);
+    else entry.trigger = trigger;
+    this.toggle();
+  }
+
+  create(config: SidebarConfig, trigger?: HTMLElement): void {
     try {
       if (!config.link) {
         errorHandler.handleError({ message: "Sidebar requires a link", level: "warning", ns: this.ns });
@@ -55,8 +90,8 @@ export class SidebarManager {
       );
 
       document.body.appendChild(sidebar);
-      document.body.appendChild(toggle);
-      this.activeSidebars.set(position, { sidebar, toggle, abort });
+      if (!trigger) document.body.appendChild(toggle);
+      this.activeSidebars.set(position, { sidebar, toggle, abort, link: config.link, trigger });
 
     } catch (err) {
       errorHandler.handleError({
@@ -75,6 +110,7 @@ export class SidebarManager {
   open(position: SidebarPosition = "right"): void {
     const entry = this.activeSidebars.get(position);
     if (!entry) return;
+    openSidebarFrame(entry, entry.sidebar.querySelector("iframe")!, this.iframeOptions, this.bus);
     this.setOpen(entry, true);
     this.bus.emit("sidebarOpened", { position });
   }
@@ -93,6 +129,7 @@ export class SidebarManager {
   remove(position: SidebarPosition): void {
     const entry = this.activeSidebars.get(position);
     if (!entry) return;
+    entry.stop?.();
     entry.abort.abort();
     entry.sidebar.parentNode?.removeChild(entry.sidebar);
     entry.toggle.parentNode?.removeChild(entry.toggle);
@@ -109,7 +146,7 @@ export class SidebarManager {
    * Whichever of sidebar and toggle is hidden is made inert, so keyboard focus
    * never lands on something off-screen or invisible.
    */
-  private setOpen(entry: { sidebar: HTMLElement; toggle: HTMLElement }, open: boolean): void {
+  private setOpen(entry: { sidebar: HTMLElement; toggle: HTMLElement; trigger?: HTMLElement }, open: boolean): void {
     const { sidebar, toggle } = entry;
     const focusWasInside = sidebar.contains(document.activeElement);
     sidebar.classList.toggle("open", open);
@@ -120,7 +157,8 @@ export class SidebarManager {
     if (open) {
       (sidebar.querySelector(".mg-sidebar-close") as HTMLElement | null)?.focus({ preventScroll: true });
     } else if (focusWasInside) {
-      toggle.focus({ preventScroll: true });
+      (entry.trigger ?? toggle).focus({ preventScroll: true });
+      entry.trigger = undefined;
     }
   }
 
@@ -150,7 +188,7 @@ export class SidebarManager {
     // Iframe
     const iframe = document.createElement("iframe");
     iframe.className = "mg-sidebar-iframe";
-    iframe.src = bookingSrc(config.link, this.iframeOptions);
+    if (this.iframeOptions.loading !== "intent") iframe.src = bookingSrc(config.link, this.iframeOptions);
     iframe.title = "Meetergo booking sidebar";
     iframe.setAttribute("allow", "payment");
     decorateIframe(iframe, this.iframeOptions);
@@ -159,6 +197,7 @@ export class SidebarManager {
 
     // Toggle button
     const toggle = document.createElement("button");
+    connectOnIntent(toggle, config.link);
     toggle.classList.add("mg-sidebar-toggle", `mg-sidebar-toggle-${position}`);
     toggle.setAttribute("aria-label", buttonText);
     if (config.backgroundColor) toggle.style.backgroundColor = config.backgroundColor;
